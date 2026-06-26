@@ -4,12 +4,29 @@
 // ===========================================================================
 import "server-only";
 import fs from "fs";
+import os from "os";
 import path from "path";
 import type { DBShape } from "./types";
 import { seedDB } from "./seed";
 
-const DATA_DIR = path.join(process.cwd(), "data");
-const DATA_FILE = path.join(DATA_DIR, "store.json");
+// 書き込み可能なデータ保存先を解決する。
+// 通常はプロジェクト配下の data/ を使うが、Vercel などサーバーレス環境では
+// プロジェクト配下が読み取り専用のため、一時ディレクトリ（揮発性）へフォールバックする。
+function resolveDataFile(): string {
+  const candidates = [path.join(process.cwd(), "data"), path.join(os.tmpdir(), "ms-score-app")];
+  for (const dir of candidates) {
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.accessSync(dir, fs.constants.W_OK);
+      return path.join(dir, "store.json");
+    } catch {
+      // 次の候補へ
+    }
+  }
+  return path.join(os.tmpdir(), "store.json");
+}
+
+const DATA_FILE = resolveDataFile();
 
 let cache: DBShape | null = null;
 
@@ -34,10 +51,15 @@ function ensureLoaded(): DBShape {
 }
 
 function persist(db: DBShape): void {
-  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
-  const tmp = DATA_FILE + ".tmp";
-  fs.writeFileSync(tmp, JSON.stringify(db, null, 2), "utf-8");
-  fs.renameSync(tmp, DATA_FILE);
+  try {
+    const dir = path.dirname(DATA_FILE);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    const tmp = DATA_FILE + ".tmp";
+    fs.writeFileSync(tmp, JSON.stringify(db, null, 2), "utf-8");
+    fs.renameSync(tmp, DATA_FILE);
+  } catch {
+    // 書き込み不可（読み取り専用FS等）でもメモリ上のキャッシュで動作を継続する
+  }
 }
 
 export function getDB(): DBShape {
